@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Setup agent</title><style>#cv{width:100%;height:380px;display:block;touch-action:pan-y}#bar{display:flex;gap:6px;margin:16px 0 6px;flex-wrap:wrap}#bar button{padding:8px 12px;min-height:44px;font-size:14px}#bar button[aria-pressed=true]{border-color:#84adff;color:#84adff}#rd{font-size:13px;min-height:38px}#res{margin:10px 0;font-size:14px}#res div{margin:4px 0}
+:root{color-scheme:dark}body{margin:0;background:#11151c;color:#e8ebf0;font:16px/1.45 system-ui;padding:20px;max-width:620px;margin:auto}
+h1{font-size:22px;margin:0 0 4px}.m{color:#98a2b3;font-size:14px}button,input{font:inherit;border-radius:10px;border:1px solid #344054;background:#1b212c;color:inherit;padding:12px 16px;min-height:46px}
+.row{display:flex;gap:10px;margin:16px 0}.row>*{flex:1;min-width:0}#go{background:#2f6fed;border-color:#2f6fed;font-weight:600}#go.on{background:#1b212c;border-color:#f97066;color:#fda29b}
+.a{border-top:1px solid #293241;padding:14px 0}.a b{font-size:17px}.SHORT{color:#fda29b}.LONG{color:#6ce9a6}.tag{float:right;font-size:13px;border:1px solid #475467;border-radius:6px;padding:1px 7px;margin-top:2px}.PASSED{border-color:#32d583;color:#6ce9a6}.BLOCKED{color:#98a2b3}.UNTESTED{border-color:#fdb022;color:#fec84b}details{margin-top:6px;font-size:14px}summary{padding:8px 0;color:#84adff}.k{padding:12px 0;border-top:1px solid #293241}.err{color:#fec84b;margin:8px 0}[hidden]{display:none!important}</style>
+<h1>Setup agent</h1><div class="m" id="st" role="status">Enter your PIN</div>
+<form id="login" class="row"><input id="pin" type="password" aria-label="PIN" placeholder="PIN" autocomplete="current-password"><button>Open</button></form>
+<div id="main" hidden><div class="row"><button id="go"></button><button id="test">Test Telegram</button></div><button id="chk" style="width:100%">Test data feed</button><div id="res" role="status"></div><div class="err" id="err"></div><div id="bar"></div><canvas id="cv" role="img" aria-label="15-minute candles with setups marked"></canvas><div id="rd" class="m"></div><div id="mk"></div><div id="list"></div></div>
+<script>
+const $=i=>document.getElementById(i);let pin="",on=false,timer;
+try{pin=sessionStorage.pin||""}catch(e){}
+async function call(p,m="GET"){const r=await fetch(p,{method:m,headers:{"X-Pin":pin}});const j=await r.json();if(!r.ok)throw Error(j.detail||r.status);return j}
+const n=x=>Math.round(x).toLocaleString("en-IN");
+function el(t,c,s){const e=document.createElement(t);if(c)e.className=c;e.textContent=s;return e}
+async function load(){try{const s=await call("/api/status");on=s.running;$("login").hidden=true;$("main").hidden=false;
+$("st").textContent=(on?"Running":"Stopped")+" · "+s.feed+" feed · last check "+(s.checked?s.checked.slice(5,16):"none yet");
+$("go").textContent=on?"Stop":"Start";$("go").className=on?"on":"";
+$("err").textContent=[s.error,s.telegram?"":"Telegram is not set up, so alerts only show here."].filter(Boolean).join(" · ");
+$("mk").replaceChildren(...Object.entries(s.market||{}).map(([k,m])=>{const d=el("div","k","");d.append(el("b","",k+" options"),el("div","",`PCR ${m.pcr} · IV ${m.iv}%`+(m.vix?` · VIX ${m.vix}`:"")),el("div","m",`Put wall ${n(m.put_wall)} · call wall ${n(m.call_wall)} · max pain ${n(m.max_pain)} · expiry ${m.expiry}`));return d}));
+$("list").replaceChildren(...(s.alerts.length?s.alerts.map(a=>{const d=el("div","a","");const st=a.status||a.stage;if(st!=="WATCH")d.append(el("span","tag "+st,st));
+d.append(el("b",a.side,`${a.symbol} ${a.side} · ${a.stage==="WATCH"?"WATCH":"SETUP"}`),
+el("div","m",`${a.setup==="OB"?"Order block":"One Setup"} · candle ${a.time.slice(5,16)}`+(a.telegram===false?" · Telegram failed":"")),
+el("div","",a.stage==="WATCH"?`Zone ${n(a.zone_low)}–${n(a.zone_high)}`:`Close ${n(a.entry)} · stop ${n(a.stop)} · 1:2 ${n(a.target)}`),el("div","m",a.why));if(a.note)d.append(el("div","m",a.note));const o=a.options;if(o){const x=el("details","","");x.append(el("summary","",`Option checks ${Math.round(o.score*100)}% of ${o.known}`));
+o.veto.forEach(t=>x.append(el("div","err","Blocked: "+t)));o.checks.forEach(c=>x.append(el("div","",({1:"✓",0.5:"~",0:"✗"}[c.score]||"?")+" "+c.name+": "+c.text)));
+if(o.spread){const p=o.spread;x.append(el("div","m",`${p.text}, ${o.expiry} · credit ${p.credit} · max loss ${p.max_loss} · breakeven ${n(p.breakeven)}`),el("div","m","Next-day P&L: "+["-2%","-1%","+0%","+1%","+2%"].filter(k=>k in p.stress).map(k=>k+" "+p.stress[k]).join(", ")))}d.append(x)}return d}):[el("div","m","No alerts yet.")]));
+if(!sym){syms=s.symbols;sym=syms[0];bar()}if(Date.now()-got>60000)getChart();if(!timer)timer=setInterval(load,20000)}catch(e){$("st").textContent=e.message}}
+let syms=[],sym="",days=2,got=0,D=null,G=null;
+function bar(){$("bar").replaceChildren(...[...syms.map(x=>[x,x===sym,()=>{sym=x}]),...[1,2,5].map(k=>[k+"D",k===days,()=>{days=k}])].map(([t,p,f])=>{const b=el("button","",t);b.setAttribute("aria-pressed",p);b.onclick=()=>{f();bar();getChart()};return b}))}
+async function getChart(){got=Date.now();const k=sym+days;try{const r=await call(`/api/chart?symbol=${sym}&days=${days}`);if(k!==sym+days)return;D=r;draw();
+$("rd").textContent=(D.source==="futures"?"Futures prices. ":"")+(D.signals.length?"Tap a candle for prices and setups.":"No setups in this window. Tap a candle for prices.")}catch(e){$("rd").textContent=e.message}}
+function draw(sel){if(!D)return;const cv=$("cv"),r=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*r;cv.height=H*r;const g=cv.getContext("2d");g.scale(r,r);g.font="11px system-ui";
+const R=52,B=20,n_=D.c.length,w=(W-R)/(n_+1);let lo=Math.min(...D.c.map(c=>c[2])),hi=Math.max(...D.c.map(c=>c[1]));const span=hi-lo;
+const S=D.signals,last=S.filter(s=>s.stage==="ENTRY").pop();if(last)[last.stop,last.target].forEach(p=>{if(p>hi&&p<hi+span*.4)hi=p;if(p<lo&&p>lo-span*.4)lo=p});
+const pad=(hi-lo)*.07;lo-=pad;hi+=pad;const X=i=>(i+.5)*w,Y=p=>8+(hi-p)/(hi-lo)*(H-B-8);G={w,n:n_};
+const line=(a,b,p,c,d)=>{g.strokeStyle=c;g.setLineDash(d||[]);g.lineWidth=1.3;g.beginPath();g.moveTo(a,Y(p));g.lineTo(b,Y(p));g.stroke();g.setLineDash([])};
+const used=[];const tag=(t,x,y,c)=>{const tw=g.measureText(t).width;x=Math.max(2,Math.min(x,W-R-tw-4));for(let k=0;k<8&&used.some(u=>x<u[2]&&x+tw>u[0]&&Math.abs(y-u[1])<13);k++)y+=13;y=Math.max(12,Math.min(y,H-B-4));used.push([x,y,x+tw]);g.fillStyle="#11151c99";g.fillRect(x-2,y-10,tw+4,13);g.fillStyle=c;g.fillText(t,x,y)};
+for(let k=0;k<5;k++){const p=lo+(hi-lo)*(k+.5)/5;line(0,W-R,p,"#222a36");g.fillStyle="#98a2b3";g.fillText(n(p),W-R+6,Y(p)+4)}
+D.t.forEach((t,i)=>{if(!i||t.slice(0,10)!==D.t[i-1].slice(0,10)){g.fillStyle="#222a36";g.fillRect(i*w,0,1,H-B);g.fillStyle="#98a2b3";g.fillText(new Date(t.slice(0,10)+"T00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"}),i*w+3,H-6)}});
+S.forEach(s=>{const c=s.side==="SHORT"?"240,100,90":"80,200,140",x=X(s.i),e=Math.min(W-R,x+w*14);g.fillStyle=`rgba(${c},.16)`;g.strokeStyle=`rgba(${c},.55)`;g.fillRect(x,Y(s.zone_high),e-x,Y(s.zone_low)-Y(s.zone_high));g.strokeRect(x,Y(s.zone_high),e-x,Y(s.zone_low)-Y(s.zone_high))});
+D.c.forEach((c,i)=>{const u=c[3]>=c[0];g.fillStyle=u?"#52a49a":"#dd5e56";g.fillRect(X(i)-.6,Y(c[1]),1.2,Math.max(1,Y(c[2])-Y(c[1])));g.fillRect(X(i)-w*.36,Y(Math.max(c[0],c[3])),Math.max(1,w*.72),Math.max(1,Math.abs(Y(c[0])-Y(c[3]))))});
+[["call_wall","Call wall","#f0a35e"],["put_wall","Put wall","#7fb3ff"]].forEach(([k,t,c])=>{const p=D[k];if(p&&p>lo&&p<hi){line(0,W-R,p,c,[2,4]);tag(t+" "+n(p),2,Y(p)-3,c)}});
+S.forEach(s=>{const x=X(s.i),b=Math.max(0,x-w*8);line(b,x,s.swept,"#ffcd46",[4,3]);if(s.broke)line(b,x,s.broke,"#ff78aa",[4,3])});
+S.forEach(s=>{const x=X(s.i),k=D.c[s.i],sh=s.side==="SHORT",c=sh?"#fda29b":"#6ce9a6";if(s.stage==="ENTRY"){const y=sh?Y(k[1])-5:Y(k[2])+5,d=sh?-8:8;g.fillStyle=c;g.beginPath();g.moveTo(x,y);g.lineTo(x-5,y+d);g.lineTo(x+5,y+d);g.fill()}});
+if(last){const x=X(last.i),e=Math.min(W-R,x+w*18);line(x,e,last.stop,"#f97066");line(x,e,last.target,"#32d583");tag("Stop "+n(last.stop),x+4,Y(last.stop)-4,"#fda29b");if(last.target>lo&&last.target<hi)tag("1:2 "+n(last.target),x+4,Y(last.target)-4,"#6ce9a6")}
+const lv=new Set();S.slice(-4).forEach(s=>{const x=X(s.i);if(!lv.has(s.swept)){lv.add(s.swept);tag("Sweep",x-w*8,Y(s.swept)-4,"#ffcd46")}if(s.broke)tag("BOS/ChoCh",x-w*8,Y(s.broke)+12,"#ff78aa");tag(s.stage==="WATCH"?"Order block":(s.setup==="OB"?"OB entry":"One Setup")+(s.status?" "+s.status.toLowerCase():""),x+4,(s.stage==="WATCH"?Y(s.zone_low)-4:s.side==="SHORT"?Y(D.c[s.i][1])-14:Y(D.c[s.i][2])+24),s.side==="SHORT"?"#fda29b":"#6ce9a6")});
+if(sel>=0){g.fillStyle="#ffffff22";g.fillRect(X(sel)-w/2,0,w,H-B)}}
+$("cv").onclick=e=>{if(!G)return;const i=Math.max(0,Math.min(G.n-1,Math.floor(e.offsetX/G.w))),c=D.c[i];draw(i);const s=D.signals.filter(x=>x.i===i).map(x=>`${x.side} ${x.stage==="WATCH"?"order block watch":x.setup==="OB"?"order block entry":"One Setup"}${x.status?" ("+x.status.toLowerCase()+")":""}: ${x.why}`);
+$("rd").textContent=`${D.t[i].slice(5)}  O ${n(c[0])}  H ${n(c[1])}  L ${n(c[2])}  C ${n(c[3])}`+(s.length?" · "+s.join(" · "):"")};
+addEventListener("resize",()=>draw());
+$("login").onsubmit=e=>{e.preventDefault();pin=$("pin").value;try{sessionStorage.pin=pin}catch(_){}load()};
+$("go").onclick=async()=>{try{await call("/api/"+(on?"stop":"start"),"POST")}catch(e){alert(e.message)}load()};
+$("test").onclick=async()=>{try{alert((await call("/api/test","POST")).sent?"Sent":"Not sent. Check the bot token and chat ID.")}catch(e){alert(e.message)}};
+$("chk").onclick=async()=>{$("chk").disabled=true;$("res").replaceChildren(el("div","m","Checking…"));try{const r=await call("/api/check","POST");
+$("res").replaceChildren(...r.lines.map(([s,t])=>el("div",s==="ok"?"LONG":s==="bad"?"SHORT":"err",({ok:"✓ ",bad:"✗ ",warn:"! "})[s]+t)))}catch(e){$("res").replaceChildren(el("div","SHORT",e.message))}$("chk").disabled=false};
+if(pin)load();
+</script></html>
