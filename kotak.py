@@ -3,7 +3,7 @@
 Uses only the Trade API access token. It never logs in with TOTP/MPIN, which Kotak requires
 for orders, and this file contains no order code.
 """
-import os, datetime as dt, threading, time, urllib.parse
+import os, re, datetime as dt, threading, time, urllib.parse
 import pandas as pd
 import requests
 import feeds
@@ -18,7 +18,7 @@ class NoData(KotakError): """Kotak answered, but does not serve this instrument.
 
 
 def num(x):
-    try: return float(x)
+    try: return float(str(x).replace(",", ""))
     except (TypeError, ValueError): return 0.0
 
 
@@ -101,6 +101,38 @@ class Kotak:
         return out
 
 
+def pick(d, *names):
+    """First present field among several spellings, ignoring case. Kotak abbreviates some replies."""
+    low = {str(k).lower(): v for k, v in d.items()} if isinstance(d, dict) else {}
+    return next((low[n.lower()] for n in names if low.get(n.lower()) not in (None, "")), None)
+
+
+def parse_chain(d):
+    """Option-chain reply -> [(strike, 'CE'/'PE', neoSymbol, ltp, volume, oi, previous oi)]."""
+    out = []
+    for t, names in (("CE", ("call", "calls", "ce")), ("PE", ("put", "puts", "pe"))):
+        for x in pick(d, *names) or []:
+            i, q, o = pick(x, "instrument", "inst") or x, pick(x, "quote") or x, pick(x, "openInterest", "oi")
+            if not isinstance(o, dict): o = {"current": o}
+            strike = num(pick(i, "strikePrice", "strike", "strkPrc", "strkPrice", "stkPrc", "strk", "sp"))
+            if not strike:                     # NIFTY26JUN22250CE and NIFTY2662322250CE both end in the strike
+                m = re.search(r"(\d{5})(?:\.0+)?(?:CE|PE)$", str(pick(i, "symbol", "trdSym", "sym") or ""))
+                strike = float(m[1]) if m else 0
+            if strike: out.append((strike, t, pick(i, "neoSymbol"), num(pick(q, "ltp")), num(pick(q, "volume", "vol")),
+                                   num(pick(o, "current", "cur")), num(pick(o, "previous", "prev"))))
+    return out
+
+
+def describe(d):
+    """Field names and counts only, so a format problem can be diagnosed from the page."""
+    if not isinstance(d, dict): return f"reply was {type(d).__name__}"
+    c, p = pick(d, "call", "calls", "ce") or [], pick(d, "put", "puts", "pe") or []
+    x = (c or p or [None])[0]
+    if not isinstance(x, dict): return f"{len(c)} calls, {len(p)} puts; fields {list(d)[:6]}"
+    shape = "; ".join(f"{k}: {','.join(list(v)[:7])}" if isinstance(v, dict) else str(k) for k, v in list(x.items())[:5])
+    return f"{len(c)} calls, {len(p)} puts; {shape}"
+
+
 class KotakOptions:
     def __init__(self, feed, min_dte=2): self.k, self.min_dte = feed, min_dte
 
@@ -108,27 +140,35 @@ class KotakOptions:
         k = self.k
         b = k.get("market-data/1.0/watchlist/expiries", exchange="nse_fo", underlying=symbol)
         exps = sorted(dt.date.fromisoformat(str(e)[:10]) for e in b.get("expiries") or [])
-        exp = next((e for e in exps if (e - at.date()).days >= self.min_dte), None)
-        if not exp: raise KotakError("no option expiry found")
-        d = k.get("market-data/1.0/watchlist/option-chain", exchange="nse_fo", underlying=symbol,
-                  expiry=str(exp), instrument_type="option", count=40).get("data") or {}
-        got = str((d.get("common_data") or {}).get("expiryDt") or "")
-        if got and pd.to_datetime(got).date() != exp: raise KotakError("option chain is for another expiry")
-        rows, prev, neos = {}, {}, {}
-        for t, side in (("CE", "call"), ("PE", "put")):
-            for x in d.get(side) or []:
-                i, q, oi = (x.get(n) or {} for n in ("instrument", "quote", "openInterest"))
-                strike = num(i.get("strikePrice"))
-                if not strike: continue
-                rows.setdefault(strike, {})[t] = dict(ltp=num(q.get("ltp")), bid=0, ask=0, oi=num(oi.get("current")), vol=num(q.get("volume")))
-                prev.setdefault(strike, {})[t] = num(oi.get("previous"))
-                if i.get("neoSymbol"): neos[i["neoSymbol"]] = (strike, t)
+        usable = [e for e in exps if (e - at.date()).days >= self.min_dte][:2]
+        if not usable: raise KotakError(f"no option expiry found ({len(exps)} listed)")
+        rows, prev, neos, tried = {}, {}, {}, []
+        # documented request first, then the minimal one, then the following expiry
+        for exp, extra in [(usable[0], dict(instrument_type="option", count=40)), (usable[0], {})] + [(e, {}) for e in usable[1:]]:
+            try: b = k.get("market-data/1.0/watchlist/option-chain", exchange="nse_fo", underlying=symbol, expiry=str(exp), **extra)
+            except NoData as e: tried.append(f"{exp:%d %b}: {e}"); continue
+            d = pick(b, "data") or b
+            got = pd.to_datetime(pick(pick(d, "common_data"), "expiryDt"), errors="coerce")
+            got = None if got is None or pd.isna(got) else got.date()
+            if got and got != exp: tried.append(f"{exp:%d %b}: got {got:%d %b} instead"); continue
+            rows, prev, neos = {}, {}, {}
+            for strike, t, neo, ltp, vol, oi, old in parse_chain(d):
+                rows.setdefault(strike, {})[t] = dict(ltp=ltp, bid=0, ask=0, oi=oi, vol=vol)
+                prev.setdefault(strike, {})[t] = old
+                if neo: neos[neo] = (strike, t)
+            pairs = sum(len(v) == 2 for v in rows.values())
+            if pairs >= 10: break
+            tried.append(f"{exp:%d %b}: {pairs} usable strikes ({describe(d)})")
+        else: raise KotakError("Kotak option chain unusable. " + " | ".join(tried))
         for neo, q in k.quotes(list(neos)).items():
             if neo not in neos: continue
             strike, t = neos[neo]; r = rows[strike][t]; dep = q.get("depth") or {}
             top = lambda s: num(((dep.get(s) or [{}])[0] or {}).get("price"))
             r["bid"], r["ask"] = top("buy"), top("sell")
             if num(q.get("ltp")): r["ltp"] = num(q["ltp"])
+        two = sum(1 for v in rows.values() for q in v.values() if q["bid"] and q["ask"])
+        if at.weekday() < 5 and dt.time(9, 16) <= at.time() <= dt.time(15, 29) and two < .3*sum(map(len, rows.values())):
+            raise KotakError(f"bid/ask missing: only {two} of {sum(map(len, rows.values()))} contracts have both")
         vix = chg = None
         try:
             v = next(iter(k.quotes([VIX]).values())); vix = num(v.get("ltp")) or None
