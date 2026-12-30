@@ -6,7 +6,7 @@ import requests
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from detector import scan
-import feeds, options, events, backtest
+import feeds, options, events, backtest, seller
 from market import Market
 
 log = logging.getLogger("agent")
@@ -199,16 +199,23 @@ class Agent:
             else: time.sleep(20)
 
 
-def run_test(a, sym):
+def run_test(a, sym, kind="chart"):
     """Backtest in the background: a year of candles takes a while, longer than a web request should."""
     try:
-        df = feeds.closed_only(feeds.clean(a.feed.candles(sym, 59 if a.feed.name == "yahoo" else 365), CLOSING_BAR))
-        short = getattr(a.feed, "short", False)
+        days = 59 if a.feed.name == "yahoo" else 365
+        df = feeds.closed_only(feeds.clean(a.feed.candles(sym, days), CLOSING_BAR)); short = getattr(a.feed, "short", False)
         if len(set(df.index.date)) < 15: raise RuntimeError("fewer than 15 sessions of history")
-        out = dict(state="done", source=a.source(sym), short=short, **backtest.report(df, sym)[0])
+        if kind == "seller":
+            vix = a.feed.vix_history(days) if hasattr(a.feed, "vix_history") else None
+            short = short or getattr(a.feed, "short", False)
+            if vix is not None: vix = feeds.closed_only(feeds.clean(vix, CLOSING_BAR))
+            rep = seller.report(df, vix, sym); m = a.market.get(sym) or {}
+            if m.get("iv") and m.get("vix"): rep["live_ratio"] = round(m["iv"]/m["vix"], 2)
+        else: rep = dict(backtest.report(df, sym)[0], kind="chart")
+        out = dict(state="done", source=a.source(sym), short=short, **rep)
     except Exception as e:
-        log.exception("backtest"); out = dict(state="failed", symbol=sym, error=str(e)[:300])
-    with a.lock: a.tests[sym] = out
+        log.exception("backtest"); out = dict(state="failed", symbol=sym, kind=kind, error=str(e)[:300])
+    with a.lock: a.tests[f"{sym}:{kind}"] = out
 
 
 def diagnose(a):
@@ -276,20 +283,23 @@ def chart(symbol: str, days: int = 2, x_pin: str = Header(None)):
     except Exception as e: raise HTTPException(502, f"Chart: {e}")
 
 
+KINDS = ("chart", "seller")
+
+
 @app.get("/api/backtest")
-def get_test(symbol: str, x_pin: str = Header(None)):
+def get_test(symbol: str, kind: str = "chart", x_pin: str = Header(None)):
     auth(x_pin)
-    with agent.lock: return agent.tests.get(symbol) or {"state": "none"}
+    with agent.lock: return agent.tests.get(f"{symbol}:{kind}") or {"state": "none"}
 
 
 @app.post("/api/backtest")
-def start_test(symbol: str, x_pin: str = Header(None)):
+def start_test(symbol: str, kind: str = "chart", x_pin: str = Header(None)):
     auth(x_pin)
-    if symbol not in SYMBOLS: raise HTTPException(404, "Unknown symbol")
+    if symbol not in SYMBOLS or kind not in KINDS: raise HTTPException(404, "Unknown test")
     with agent.lock:
-        if any(t["state"] == "running" for t in agent.tests.values()): raise HTTPException(409, "A backtest is already running")
-        agent.tests[symbol] = {"state": "running", "symbol": symbol}
-    threading.Thread(target=run_test, args=(agent, symbol), daemon=True).start()
+        if any(t["state"] == "running" for t in agent.tests.values()): raise HTTPException(409, "A test is already running")
+        agent.tests[f"{symbol}:{kind}"] = {"state": "running", "symbol": symbol, "kind": kind}
+    threading.Thread(target=run_test, args=(agent, symbol, kind), daemon=True).start()
     return {"state": "running"}
 
 

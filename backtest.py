@@ -89,7 +89,7 @@ def stats(t):
 
 def verdict(s, b):
     if s["trades"] < 100 or not b: return "TOO FEW", f"Only {s['trades']} trades. At least 100 are needed to judge."
-    if s["avg_R"] <= 0: return "NO EDGE", "Loses money after costs."
+    if s["avg_R"] <= 0: return "NO EDGE", "Loses money after costs." if s["avg_R"] < -.02 else "About break-even after costs."
     # 1%, not the usual 5%: four rows on two indices give luck eight chances to look like skill
     if b["luck"] > .01: return "NO CLEAR EDGE", f"Random entries did as well {100*b['luck']:.0f}% of the time."
     if min(s["halves"]) <= 0: return "UNSTABLE", "Beat random entries overall, but lost money in one half of the period."

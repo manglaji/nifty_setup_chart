@@ -62,7 +62,7 @@ class Kotak:
         return body
 
     # --- candles ------------------------------------------------------------
-    def history(self, neo, days):
+    def history(self, neo, days, wild=.15):
         stop = feeds.now().date(); first = stop - dt.timedelta(days=days); rows = []
         slow = days > 59; self.short = False   # a backtest: go gently and leave room for live checks
         while stop >= first:                   # newest first; 15-minute requests are capped at 60 days
@@ -91,9 +91,16 @@ class Kotak:
         df = df[(df.high >= df[["open", "close", "low"]].max(axis=1)) & (df.low <= df[["open", "close"]].min(axis=1))]
         if len(df):
             mid = df.close.rolling(25, center=True, min_periods=1).median()
-            df = df[(df.high < mid*1.15) & (df.low > mid*.85)]
+            df = df[(df.high < mid*(1+wild)) & (df.low > mid*(1-wild))]
         if len(df) < total*.5: raise NoData(f"only {len(df)} of {total} candles were usable")
         return df
+
+    def vix_history(self, days):
+        """India VIX candles, or None if Kotak does not keep them. Real VIX spikes are large, so allow them."""
+        for name in ("INDIA VIX", "India VIX", "26017"):
+            try: return self.history(f"nse_cm|{name}", days, wild=.9)
+            except NoData: continue
+        return None
 
     def future(self, symbol):
         b = self.get("market-data/1.0/watchlist/option-chain", exchange="nse_fo", underlying=symbol, instrument_type="fut")
