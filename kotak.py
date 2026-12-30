@@ -14,6 +14,7 @@ VIX = "nse_cm|INDIA VIX"
 
 
 class KotakError(RuntimeError): pass
+class RateLimited(KotakError): pass
 class NoData(KotakError): """Kotak answered, but does not serve this instrument."""
 
 
@@ -30,9 +31,18 @@ class Kotak:
         self.base = os.getenv("KOTAK_BASE_URL", "https://mis.kotaksecurities.com").rstrip("/")
         self.http = requests.Session(); self.last = 0.0; self.lock = threading.Lock()
         self.use, self.day = {}, None          # working candle instrument per symbol, for today
+        self.old, self.short = {}, False       # finished history already fetched; True if history was cut short
         self.source = {}                       # "index" or "futures", shown in alerts
 
-    def get(self, path, **params):
+    def get(self, path, patient=False, **params):
+        """One request, retried with growing waits if Kotak says to slow down. `patient` is for backtests."""
+        waits = (5, 15, 30, 60, 60) if patient else (2, 4)
+        for w in waits:
+            try: return self.once(path, params)
+            except RateLimited: time.sleep(w)
+        return self.once(path, params)
+
+    def once(self, path, params):
         if not self.key: raise KotakError("KOTAK_ACCESS_TOKEN is not set")
         with self.lock:                        # stay well under the published request limit
             time.sleep(max(0, 0.2 - (time.monotonic() - self.last))); self.last = time.monotonic()
@@ -41,7 +51,7 @@ class Kotak:
                               headers={"Authorization": self.key, "Content-Type": "application/x-www-form-urlencoded"})
         except requests.RequestException as e: raise KotakError(f"cannot reach Kotak ({type(e).__name__})") from None
         if r.status_code in (401, 403): raise KotakError("Kotak rejected the access token. Create a new one in the Neo app")
-        if r.status_code == 429: raise KotakError("Kotak rate limit reached")
+        if r.status_code == 429: raise RateLimited("Kotak rate limit reached. Wait a few minutes and try again")
         if r.status_code >= 500 or 300 <= r.status_code < 400: raise KotakError(f"Kotak service error {r.status_code}")
         try: body = r.json()
         except ValueError: raise KotakError("Kotak sent an unreadable reply") from None
@@ -54,14 +64,21 @@ class Kotak:
     # --- candles ------------------------------------------------------------
     def history(self, neo, days):
         stop = feeds.now().date(); first = stop - dt.timedelta(days=days); rows = []
+        slow = days > 59; self.short = False   # a backtest: go gently and leave room for live checks
         while stop >= first:                   # newest first; 15-minute requests are capped at 60 days
-            start = max(first, stop - dt.timedelta(days=58))
-            try: b = self.get("market-data/1.0/historical/details", neosymbol=neo, interval="15min",
-                              fromdate=str(start), todate=str(stop))
-            except NoData:
-                if not rows: raise
-                break                          # reached the end of what Kotak keeps
-            got = ((b.get("data") or {}).get("candles") if isinstance(b, dict) else None) or []
+            start = max(first, stop - dt.timedelta(days=58)); key = (neo, start, stop); got = self.old.get(key)
+            if got is None:
+                if slow and rows: time.sleep(3)
+                try: b = self.get("market-data/1.0/historical/details", patient=slow, neosymbol=neo, interval="15min",
+                                  fromdate=str(start), todate=str(stop))
+                except NoData:
+                    if not rows: raise
+                    break                      # reached the end of what Kotak keeps
+                except RateLimited:
+                    if not rows: raise
+                    self.short = True; break   # test what we have; the finished parts are kept for next time
+                got = ((b.get("data") or {}).get("candles") if isinstance(b, dict) else None) or []
+                if slow and got and stop < feeds.now().date(): self.old[key] = got
             if not got and rows: break
             rows += got; stop = start - dt.timedelta(days=1)
         if not rows: raise NoData("no candles")

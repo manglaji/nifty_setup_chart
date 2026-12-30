@@ -203,8 +203,9 @@ def run_test(a, sym):
     """Backtest in the background: a year of candles takes a while, longer than a web request should."""
     try:
         df = feeds.closed_only(feeds.clean(a.feed.candles(sym, 59 if a.feed.name == "yahoo" else 365), CLOSING_BAR))
+        short = getattr(a.feed, "short", False)
         if len(set(df.index.date)) < 15: raise RuntimeError("fewer than 15 sessions of history")
-        out = dict(state="done", source=a.source(sym), **backtest.report(df, sym)[0])
+        out = dict(state="done", source=a.source(sym), short=short, **backtest.report(df, sym)[0])
     except Exception as e:
         log.exception("backtest"); out = dict(state="failed", symbol=sym, error=str(e)[:300])
     with a.lock: a.tests[sym] = out

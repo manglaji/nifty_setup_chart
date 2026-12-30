@@ -55,11 +55,11 @@ $("test").onclick=async()=>{try{alert((await call("/api/test","POST")).sent?"Sen
 $("chk").onclick=async()=>{$("chk").disabled=true;$("res").replaceChildren(el("div","m","Checking…"));try{const r=await call("/api/check","POST");
 $("res").replaceChildren(...r.lines.map(([s,t])=>el("div",s==="ok"?"LONG":s==="bad"?"SHORT":"err",({ok:"✓ ",bad:"✗ ",warn:"! "})[s]+t)))}catch(e){$("res").replaceChildren(el("div","SHORT",e.message))}$("chk").disabled=false};
 async function showTest(){const k=sym;$("bt").textContent="Run "+k+" backtest";let r;try{r=await call("/api/backtest?symbol="+k)}catch(e){$("br").replaceChildren(el("div","SHORT",e.message));return}if(k!==sym)return;
-if(r.state==="none"){$("br").replaceChildren();return}if(r.state==="running"){$("br").replaceChildren(el("div","m","Testing up to a year of candles. This can take a minute or two…"));setTimeout(showTest,3000);return}
+if(r.state==="none"){$("br").replaceChildren();return}if(r.state==="running"){$("br").replaceChildren(el("div","m","Testing up to a year of candles. Kotak limits how fast this can go, so allow up to 5 minutes. You can leave this page."));setTimeout(showTest,3000);return}
 if(r.state==="failed"){$("br").replaceChildren(el("div","SHORT","Backtest failed: "+r.error));return}
 const rows=r.rows.map(x=>{const d=el("div","bt","");d.append(el("span","tag "+x.verdict.split(" ")[0],x.verdict),el("b","",x.name),el("div","m",x.why));if(x.trades){const R=x.random||{};d.append(el("div","",`${x.trades} trades · ${x.win}% won · average ${x.avg_R}R`+(R.avg_R!=null?` (random ${R.avg_R.toFixed(2)}R)`:"")),
 el("div","",`${n(x.points)} points · worst run -${x.drawdown_R}R · halves ${x.halves.join(" / ")}R`),el("div","",x.held==null?"":`Stop level held after 3 sessions: ${x.held}%`+(R.held!=null?` (random ${Math.round(R.held*100)}%)`:"")))}return d});
-$("br").replaceChildren(el("div","m",`${r.symbol} ${r.source} · ${r.start} to ${r.end} · ${r.sessions} sessions · ${r.cost} points cost per trade`+(r.missing>r.sessions?` · ${r.missing} candles missing`:"")),...rows,el("div","m","Chart setups only. Option prices and option checks are not included."))}
+$("br").replaceChildren(el("div","m",`${r.symbol} ${r.source} · ${r.start} to ${r.end} · ${r.sessions} sessions · ${r.cost} points cost per trade`+(r.missing>r.sessions?` · ${r.missing} candles missing`:"")),...(r.short?[el("div","err","Kotak's limit cut the history short. Run again in 10 minutes to go further back.")]:[]),...rows,el("div","m","Chart setups only. Option prices and option checks are not included."))}
 $("bt").onclick=async()=>{try{await call("/api/backtest?symbol="+sym,"POST")}catch(e){alert(e.message)}showTest()};
 if(pin)load();
 </script></html>
