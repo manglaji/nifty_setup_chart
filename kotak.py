@@ -91,11 +91,16 @@ class Kotak:
         return df
 
     # --- quotes and option chain --------------------------------------------
-    def quotes(self, neos):
-        out = {}
-        for i in range(0, len(neos), 50):
-            path = urllib.parse.quote(",".join(neos[i:i+50]), safe="|,")
-            b = self.get(f"script-details/1.0/quotes/neosymbol/{path}/all")
+    def quotes(self, neos, size=20):
+        """Quotes in small batches. Kotak refuses large ones, so a refused batch is retried in halves."""
+        out, queue = {}, [neos[i:i+size] for i in range(0, len(neos), size)]
+        while queue:
+            part = queue.pop(0)
+            path = urllib.parse.quote(",".join(part), safe="|,")
+            try: b = self.get(f"script-details/1.0/quotes/neosymbol/{path}/all")
+            except NoData as e:
+                if "max" not in str(e).lower() or len(part) == 1: raise
+                queue[:0] = [part[:len(part)//2], part[len(part)//2:]]; continue
             if not isinstance(b, list): raise KotakError("Kotak sent no quotes")
             for q in b: out[f"{q.get('exchange')}|{q.get('exchange_token')}"] = q
         return out
