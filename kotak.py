@@ -84,9 +84,15 @@ class Kotak:
         if not rows: raise NoData("no candles")
         df = pd.DataFrame([x[:5] for x in rows], columns=["t"] + feeds.COLS)
         df.index = pd.DatetimeIndex(pd.to_datetime(df.pop("t"), utc=True)).tz_convert(feeds.IST).tz_localize(None)
-        df = df.apply(pd.to_numeric, errors="coerce").dropna()
-        df = df[~df.index.duplicated()].sort_index()
-        if df.empty or (df <= 0).any().any(): raise NoData("bad candles")
+        df = df.apply(pd.to_numeric, errors="coerce")
+        df = df[~df.index.duplicated()].sort_index(); total = len(df)
+        # drop only the faulty candles: blanks, zeros, impossible highs/lows, and wild one-off prices
+        df = df.dropna(); df = df[(df > 0).all(axis=1)]
+        df = df[(df.high >= df[["open", "close", "low"]].max(axis=1)) & (df.low <= df[["open", "close"]].min(axis=1))]
+        if len(df):
+            mid = df.close.rolling(25, center=True, min_periods=1).median()
+            df = df[(df.high < mid*1.15) & (df.low > mid*.85)]
+        if len(df) < total*.5: raise NoData(f"only {len(df)} of {total} candles were usable")
         return df
 
     def future(self, symbol):
