@@ -65,7 +65,8 @@ def test_outage_is_not_mistaken_for_missing_index(mk, code, word):
     assert len(k.http.calls) == 1 and KEY not in str(e.value) and not k.use
 
 def test_long_history_is_split(mk):
-    k = mk(); k.candles("NIFTY", 180); assert len(k.http.calls) == 4
+    k = mk(); k.http.reply = lambda u, p: (200, {'data': {'candles': [[p['todate'] + 'T10:00:00+0530', 1, 1, 1, 1, 0]]}})
+    df = k.candles("NIFTY", 180); assert len(k.http.calls) == 4 and df.index.is_monotonic_increasing
 
 def test_chain_matches_source(mk):
     k = mk(); ch = kotak.KotakOptions(k).chain("NIFTY", 25414, NOW)
@@ -85,3 +86,53 @@ def test_first_ever_check_is_fully_tested(mk, monkeypatch):
         d = app.diagnose(a); assert not [x for x in d if x[0] == "bad"], d
     assert any("futures" in x[1] for x in d)
     k = mk(status=403); a.feed = k; a.opt.k = k; assert app.diagnose(a)[0][0] == "bad"
+
+
+def reshape(k, fn):
+    old = k.http.reply
+    def reply(url, p):
+        st, b = old(url, p) if not ("option-chain" in url and p.get("expiry")) else (200, None)
+        return fn(url, p, old) if b is None else (st, b)
+    k.http.reply = reply; return k
+
+def full(p): return dict(p, count=40, instrument_type="option")
+
+@pytest.mark.parametrize("kind", ["commas", "abbreviated", "no_strike", "no_count"])
+def test_live_format_variations(mk, kind):
+    def fn(url, p, old):
+        if kind == "no_count" and "count" in p: return 200, {"data": {"call": [], "put": []}}
+        b = old(url, full(p))[1]
+        for side in ("call", "put"):
+            for n, x in enumerate(b["data"][side]):
+                i = x["instrument"]; k_ = i["strikePrice"]
+                if kind == "commas": i["strikePrice"] = f"{int(k_):,}.00"
+                if kind == "no_strike": i.pop("strikePrice"); i["symbol"] = f"NIFTY26D29{k_}{i['optionType']}"
+                if kind == "abbreviated":
+                    b["data"][side][n] = {"inst": {"neoSymbol": i["neoSymbol"], "strkPrc": k_}, "quote": {"ltp": x["quote"]["ltp"], "vol": "5"},
+                                          "oi": {"cur": str(x["openInterest"]["current"]), "prev": str(x["openInterest"]["previous"])}}
+        return 200, b
+    k = reshape(mk(), fn); ch = kotak.KotakOptions(k).chain("NIFTY", 25414, NOW)
+    assert len(ch.K) == 41 and ch.K[0] == 24400 and ch.pcr > 0 and ch.prev and abs(ch.F - k.http.c.F) < .01
+
+def test_unreadable_chain_says_what_came_back(mk):
+    k = reshape(mk(), lambda u, p, o: (200, {"data": {"call": [{"weird": {"a": 1}}], "put": []}}))
+    with pytest.raises(kotak.KotakError, match="1 calls, 0 puts; weird: a") as e: kotak.KotakOptions(k).chain("NIFTY", 25414, NOW)
+    assert KEY not in str(e.value) and len(str(e.value)) < 500
+
+def test_missing_bid_ask_is_not_ignored(mk):
+    k = mk(); k.quotes = lambda n: {}
+    with pytest.raises(kotak.KotakError, match="bid/ask missing"): kotak.KotakOptions(k).chain("NIFTY", 25414, NOW)
+
+@pytest.mark.parametrize("limit", [49, 25, 7])
+def test_quote_batch_limit(mk, limit):
+    k = mk(); old = k.http.reply; msg = {"stat": "Not_Ok", "emsg": "Please set the Neo symbol max value to 50."}
+    def reply(url, p):
+        if "neosymbol/" in url and len(urllib.parse.unquote(url).split(",")) > limit: return 400, msg
+        return old(url, p)
+    k.http.reply = reply; ch = kotak.KotakOptions(k).chain("NIFTY", 25414, NOW)
+    assert len(ch.K) == 41 and all(ch.rows[s][t]["ask"] for s in ch.K for t in ("CE", "PE")) and ch.vix == 13.2
+
+def test_history_stops_where_kotak_does(mk):
+    k = mk(); old = k.http.reply
+    k.http.reply = lambda u, p: (400, {"status": "ERROR", "fault": {"message": "range"}}) if p["todate"] < "2026-12-01" else old(u, p)
+    assert len(k.candles("NIFTY", 365)) == len(T.SHOT)

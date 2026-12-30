@@ -1,0 +1,29 @@
+{
+  "_help": "session = first NSE session affected (YYYY-MM-DD). New setups are blocked from the session before until 'clear' on that day. Add your own events in the same form.",
+  "review_by": "2027-03-25",
+  "review_note": "Add the RBI policy dates for 2027-28, and Fed dates after July 2027",
+  "holidays": ["2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14", "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29"],
+  "events": [
+    {"name": "Fed decision", "session": "2026-01-29", "clear": "10:15"},
+    {"name": "Union Budget", "session": "2026-02-01", "clear": "15:30"},
+    {"name": "Fed decision", "session": "2026-03-19", "clear": "10:15"},
+    {"name": "RBI policy", "session": "2026-04-08", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2026-04-30", "clear": "10:15"},
+    {"name": "RBI policy", "session": "2026-06-05", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2026-06-18", "clear": "10:15"},
+    {"name": "Fed decision", "session": "2026-07-30", "clear": "10:15"},
+    {"name": "RBI policy", "session": "2026-08-05", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2026-09-17", "clear": "10:15"},
+    {"name": "RBI policy", "session": "2026-10-07", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2026-10-29", "clear": "10:15"},
+    {"name": "RBI policy", "session": "2026-12-04", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2026-12-10", "clear": "10:15"},
+    {"name": "Fed decision", "session": "2027-01-28", "clear": "10:15"},
+    {"name": "Union Budget (expected date)", "session": "2027-02-01", "clear": "15:30"},
+    {"name": "RBI policy", "session": "2027-02-05", "clear": "11:30"},
+    {"name": "Fed decision", "session": "2027-03-18", "clear": "10:15"},
+    {"name": "Fed decision", "session": "2027-04-29", "clear": "10:15"},
+    {"name": "Fed decision", "session": "2027-06-10", "clear": "10:15"},
+    {"name": "Fed decision", "session": "2027-07-29", "clear": "10:15"}
+  ]
+}

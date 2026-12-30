@@ -51,6 +51,17 @@ These checks need the Kotak Neo or Angel One feed. On Yahoo every setup is UNTES
 turns them off. With Kotak, OI change is measured from the previous session's OI, which Kotak supplies.
 With Angel it is measured from this app's own earlier readings.
 
+## Trend, big-move and event filter
+
+Applied to every SETUP before it is alerted (`MARKET_FILTER=0` turns it off). It blocks:
+
+- setups against a strong 10-session trend
+- setups against a large opening gap, and all setups on an unusually large day
+- all setups from the session before a listed event until its clear time (RBI policy, Union Budget, US Fed)
+
+Thresholds are in `Limits` in market.py. Dates and NSE holidays are in events.json, which you can edit in GitHub.
+It cannot know about unscheduled news. The page also shows the current trend state and the next events.
+
 ## Set up
 
 1. Telegram: message @BotFather, send `/newbot`, copy the token. Message your new bot once, then open
@@ -77,13 +88,14 @@ and says so on the page and in alerts.
 > Do not rewrite detector.py or options.py or kotak.py, or add order placement. Keep it always on. Store STATE_FILE on persistent
 > storage. Ask me for the variables in .env.example as secrets.
 
-## Backtest first
+## Backtest
 
-    python backtest.py --symbol NIFTY --days 59
-    python backtest.py --symbol NIFTY --days 180      # Kotak, if it serves that much history
-    python backtest.py --csv my_15min_export.csv
+Tap **Run backtest** on the page, or run `python backtest.py --symbol NIFTY --days 365` (or `--csv file.csv` with
+time, open, high, low, close). It uses as much history as the feed provides.
 
-CSV needs time, open, high, low, close. Entry is the next open, stops are assumed first when a candle hits
-both, 2 points cost per trade, squared off at day end. Index points only, not option premium.
+Entry is the next open, the stop counts first when a candle hits both, and trades close at day end. Each trade is
+compared with random entries of the same side, time of day and stop distance. "Stop level held" is how often the
+index finished the third later session on the right side of the stop, which matters more to a premium seller.
+It tests the chart setups in index points. It does not model option prices or the option checks.
 
 All rule settings are in `Rules` at the top of `detector.py`. Tests: `pytest tests`.

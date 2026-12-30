@@ -38,7 +38,7 @@ class Angel:
             raise RuntimeError(f"Angel login failed: {(r or {}).get('message', 'no response')}")
         self.api, self.day = api, now().date()
 
-    def candles(self, symbol, days=20):
+    def candles(self, symbol, days=40):
         if self.api is None or self.day != now().date(): self.login()
         end = now()
         r = self.api.getCandleData({"exchange": "NSE", "symboltoken": ANGEL[symbol],
@@ -55,7 +55,7 @@ class Angel:
 
 class Yahoo:
     name = "yahoo"
-    def candles(self, symbol, days=20):
+    def candles(self, symbol, days=40):
         import yfinance as yf
         df = yf.Ticker(YAHOO[symbol]).history(period=f"{min(days, 59)}d", interval="15m")
         if df.empty: raise RuntimeError("Yahoo returned no candles")

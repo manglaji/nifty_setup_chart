@@ -6,7 +6,8 @@ import requests
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from detector import scan
-import feeds, options
+import feeds, options, events, backtest
+from market import Market
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -15,6 +16,7 @@ SYMBOLS = [s.strip().upper() for s in os.getenv("SYMBOLS", "NIFTY,BANKNIFTY").sp
 CLOSING_BAR = os.getenv("INCLUDE_CLOSING_BAR", "0") == "1"
 FIRST, LAST = dt.time(9, 30), dt.time(14, 45)   # setup alerts: same window as backtest.py
 GATE_ON = os.getenv("OPTIONS_GATE", "1") == "1"
+FILTER_ON = os.getenv("MARKET_FILTER", "1") == "1"
 SEND_WATCH = os.getenv("TELEGRAM_WATCH", "0") == "1"
 SIGNAL_LOG = STATE.with_name("signals.jsonl")
 NAMES = {"OB": "Order block", "MODEL": "One Setup"}
@@ -32,7 +34,7 @@ def telegram(text):
         return False
 
 
-def message(sym, s, v=None, source="index"):
+def message(sym, s, v=None, source="index", notes=()):
     t = dt.datetime.fromisoformat(s.time) + dt.timedelta(minutes=15)
     head = f"{'WATCH' if s.stage == 'WATCH' else 'SETUP'} | {sym} {s.side} | {NAMES[s.setup]} | {t:%d %b %H:%M}"
     if s.stage == "WATCH":
@@ -47,6 +49,7 @@ def message(sym, s, v=None, source="index"):
               "Next-day P&L: " + ", ".join(f"{k} {x:+g}" for k, x in p["stress"].items()),
               f"Your usual strangle ({g['put']:,.0f}/{g['call']:,.0f}, unhedged): {g['pnl']:+g} if {g['move']}"]
     else: L += ["", "Option checks are switched off."]
+    if notes: L += [""] + [f"Note: {x}" for x in notes]
     return "\n".join(L + ["Points per unit. Pattern alert, not advice."])
 
 
@@ -55,6 +58,7 @@ class Agent:
         self.lock = threading.RLock()
         self.running, self.alerts, self.sent = False, [], []
         self.oi, self.market, self.frames = {}, {}, {}
+        self.context, self.tests = {}, {}
         self.error, self.checked, self.last_bar = None, None, {}
         self.feed = feeds.get_feed(); self.warned = None; self.fails = 0
         self.opt, dte = None, options.Gate().min_dte
@@ -82,7 +86,7 @@ class Agent:
             df = feeds.closed_only(feeds.clean(self.feed.candles(sym), CLOSING_BAR))
             if df.empty: raise RuntimeError("no closed candles")
             got = (time.monotonic(), df)
-            with self.lock: self.frames[sym] = got
+            with self.lock: self.frames[sym] = got; self.context[sym] = Market(df).describe(len(df) - 1)
         df = got[1]; keep = sorted(set(df.index.date))[-days:]
         first = int((df.index.date < keep[0]).sum())
         with self.lock:
@@ -117,7 +121,7 @@ class Agent:
 
     def handle(self, sym, s, df, ch, base, why_not):
         """Test one new signal, then alert, block or flag it. Everything is logged for later review."""
-        v, status = None, "WATCH"
+        v, status, filters, notes = None, "WATCH", [], []
         if s.stage == "ENTRY":
             status = "PASSED"
             if GATE_ON:
@@ -126,13 +130,17 @@ class Agent:
                     days = [list(x) for _, x in df.close.groupby(df.index.date)]
                     try: v = options.evaluate(s, ch, base, days); status = v["status"]
                     except Exception as e: log.exception("evaluate"); why_not = f"check failed: {e}"
+            if FILTER_ON:
+                at = dt.datetime.fromisoformat(s.time) + dt.timedelta(minutes=15)
+                ev, notes = events.check(at, sym); filters = Market(df).blocks(s.i, s.side) + ev
+                if filters: status = "BLOCKED"
         send = status == "PASSED" or (status == "WATCH" and SEND_WATCH)
-        ok = telegram(message(sym, s, v, self.source(sym))) if send else None
+        ok = telegram(message(sym, s, v, self.source(sym), notes)) if send else None
         if status == "UNTESTED" and self.gate_warned != s.time[:10]:
             self.gate_warned = s.time[:10]
             telegram(f"Agent warning: a {sym} setup could not be tested against option data, so it was not alerted. "
                      f"See the app page. {why_not or ''}")
-        rec = dict(symbol=sym, source=self.source(sym), status=status, telegram=ok, note=why_not if status == "UNTESTED" else None, options=v, **s.dict())
+        rec = dict(symbol=sym, source=self.source(sym), status=status, telegram=ok, note=why_not if status == "UNTESTED" else None, options=v, filters=filters, notes=notes, **s.dict())
         with self.lock:
             self.alerts.insert(0, rec); self.save()
             with SIGNAL_LOG.open("a") as f: f.write(json.dumps(rec) + "\n")
@@ -147,7 +155,7 @@ class Agent:
             except Exception as e:
                 errs.append(f"{sym}: {e}"); fresh = False; continue
             bar = df.index[-1]
-            with self.lock: self.last_bar[sym] = str(bar); self.frames[sym] = (time.monotonic(), df)
+            with self.lock: self.last_bar[sym] = str(bar); self.frames[sym] = (time.monotonic(), df); self.context[sym] = Market(df).describe(len(df) - 1)
             if at - (bar + dt.timedelta(minutes=15)) >= dt.timedelta(minutes=15):
                 fresh = False; continue           # stale: never alert late
             ch = base = why_not = None
@@ -171,7 +179,7 @@ class Agent:
         while True:
             time.sleep(5)
             n = feeds.now()
-            open_ = n.weekday() < 5 and dt.time(9, 30) <= n.time() <= dt.time(15, 40)
+            open_ = events.trading(n.date()) and dt.time(9, 30) <= n.time() <= dt.time(15, 40)
             if not (self.running and open_): continue
             slot = n.replace(minute=n.minute // 15 * 15, second=0, microsecond=0)
             age = (n - slot).total_seconds()
@@ -189,6 +197,17 @@ class Agent:
                     telegram("Agent warning: no fresh candles for 2 checks. Alerts may be missed. "
                              "Ignore this on a market holiday.")
             else: time.sleep(20)
+
+
+def run_test(a, sym):
+    """Backtest in the background: a year of candles takes a while, longer than a web request should."""
+    try:
+        df = feeds.closed_only(feeds.clean(a.feed.candles(sym, 59 if a.feed.name == "yahoo" else 365), CLOSING_BAR))
+        if len(set(df.index.date)) < 15: raise RuntimeError("fewer than 15 sessions of history")
+        out = dict(state="done", source=a.source(sym), **backtest.report(df, sym)[0])
+    except Exception as e:
+        log.exception("backtest"); out = dict(state="failed", symbol=sym, error=str(e)[:300])
+    with a.lock: a.tests[sym] = out
 
 
 def diagnose(a):
@@ -244,7 +263,7 @@ def status(x_pin: str = Header(None)):
     auth(x_pin)
     with agent.lock:
         return dict(running=agent.running, feed=agent.feed.name, checked=agent.checked, error=agent.error,
-                    symbols=SYMBOLS, last_bar=agent.last_bar, market=agent.market, gate=GATE_ON, source={x: agent.source(x) for x in SYMBOLS}, alerts=agent.alerts[:50],
+                    symbols=SYMBOLS, last_bar=agent.last_bar, market=agent.market, context=agent.context, filter=FILTER_ON, events=events.upcoming(feeds.now()), gate=GATE_ON, source={x: agent.source(x) for x in SYMBOLS}, alerts=agent.alerts[:50],
                     telegram=bool(os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID")))
 
 
@@ -254,6 +273,23 @@ def chart(symbol: str, days: int = 2, x_pin: str = Header(None)):
     if symbol not in SYMBOLS: raise HTTPException(404, "Unknown symbol")
     try: return agent.chart(symbol, max(1, min(days, 5)))
     except Exception as e: raise HTTPException(502, f"Chart: {e}")
+
+
+@app.get("/api/backtest")
+def get_test(symbol: str, x_pin: str = Header(None)):
+    auth(x_pin)
+    with agent.lock: return agent.tests.get(symbol) or {"state": "none"}
+
+
+@app.post("/api/backtest")
+def start_test(symbol: str, x_pin: str = Header(None)):
+    auth(x_pin)
+    if symbol not in SYMBOLS: raise HTTPException(404, "Unknown symbol")
+    with agent.lock:
+        if any(t["state"] == "running" for t in agent.tests.values()): raise HTTPException(409, "A backtest is already running")
+        agent.tests[symbol] = {"state": "running", "symbol": symbol}
+    threading.Thread(target=run_test, args=(agent, symbol), daemon=True).start()
+    return {"state": "running"}
 
 
 @app.post("/api/{action}")

@@ -53,17 +53,22 @@ class Kotak:
 
     # --- candles ------------------------------------------------------------
     def history(self, neo, days):
-        end = feeds.now().date(); start = end - dt.timedelta(days=days); rows = []
-        while start <= end:                    # 15-minute requests are capped at 60 days
-            stop = min(end, start + dt.timedelta(days=58))
-            b = self.get("market-data/1.0/historical/details", neosymbol=neo, interval="15min",
-                         fromdate=str(start), todate=str(stop))
-            rows += ((b.get("data") or {}).get("candles") if isinstance(b, dict) else None) or []
-            start = stop + dt.timedelta(days=1)
+        stop = feeds.now().date(); first = stop - dt.timedelta(days=days); rows = []
+        while stop >= first:                   # newest first; 15-minute requests are capped at 60 days
+            start = max(first, stop - dt.timedelta(days=58))
+            try: b = self.get("market-data/1.0/historical/details", neosymbol=neo, interval="15min",
+                              fromdate=str(start), todate=str(stop))
+            except NoData:
+                if not rows: raise
+                break                          # reached the end of what Kotak keeps
+            got = ((b.get("data") or {}).get("candles") if isinstance(b, dict) else None) or []
+            if not got and rows: break
+            rows += got; stop = start - dt.timedelta(days=1)
         if not rows: raise NoData("no candles")
         df = pd.DataFrame([x[:5] for x in rows], columns=["t"] + feeds.COLS)
         df.index = pd.DatetimeIndex(pd.to_datetime(df.pop("t"), utc=True)).tz_convert(feeds.IST).tz_localize(None)
         df = df.apply(pd.to_numeric, errors="coerce").dropna()
+        df = df[~df.index.duplicated()].sort_index()
         if df.empty or (df <= 0).any().any(): raise NoData("bad candles")
         return df
 
@@ -78,7 +83,7 @@ class Kotak:
         if not out: raise NoData("no futures contract found")
         return min(out)[1]
 
-    def candles(self, symbol, days=20):
+    def candles(self, symbol, days=40):
         if self.day != feeds.now().date(): self.use, self.day = {}, feeds.now().date()
         if symbol in self.use: return self.history(self.use[symbol], days)
         for name in INDEX[symbol]:
